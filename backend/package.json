@@ -34,7 +34,8 @@
     "assets:logo-svg": "node scripts/generate-logo-svg.js",
     "assets:pwa-icons": "node scripts/generate-saas-pwa-icons.js",
     "backup": "node scripts/backup.js",
-    "backup:restore": "node scripts/restore-backup.js"
+    "backup:restore": "node scripts/restore-backup.js",
+    "test": "node --test"
   },
   "engines": {
     "node": ">=18"
