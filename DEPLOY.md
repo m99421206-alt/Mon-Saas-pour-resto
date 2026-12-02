@@ -341,8 +341,8 @@ Fréquence recommandée en prod : **quotidienne** + avant chaque migration majeu
 
 Optimisations déjà en place dans le code :
 
-- **Images uploadées** : compressées et converties automatiquement en **WebP** à l’upload (`sharp`), redimensionnées à 1600px max. En-têtes de cache long (`Cache-Control: public, max-age=2592000, immutable`) servis par l’API sur `/uploads` (sûr car noms de fichiers uniques).
-- **Assets statiques** (`assets/images/`, `docs/img/`) : servis en **WebP** dans le HTML/CSS/JS. Les PNG/JPG d’origine restent sur disque en backup mais ne sont plus référencés.
+- **Images uploadées** : compressées et converties automatiquement en **WebP** à l’upload (`sharp`), redimensionnées à 1600px max. Cache long sans risque car chaque fichier a un nom unique (horodatage + aléatoire). En production, **nginx** sert `/uploads/` directement (`expires 30d` → `Cache-Control: max-age=2592000`, sans `immutable`) ; l’en-tête `Cache-Control: public, max-age=2592000, immutable` de l’API Express (`backend/src/server.js`) ne s’applique que lorsque l’API sert elle-même `/uploads` (sans nginx devant, ex. en développement).
+- **Assets statiques** (`assets/images/`) : servis en **WebP** dans le HTML/CSS/JS. Les PNG/JPG d’origine restent sur disque en backup mais ne sont plus référencés. Le dossier `docs/img/` n’est **pas public** : nginx bloque `/docs/` (aucune page ne l’utilise).
 - **Polices & Font Awesome** : chargées en **non bloquant** (`media="print" onload`) sur toutes les pages → meilleur FCP/LCP.
 - **Scripts** : tous chargés avec `defer`.
 - **Menu client** : un seul appel API (`/menu/:id`), images `loading="lazy"`, bannière `fetchpriority="high"`.
@@ -350,24 +350,30 @@ Optimisations déjà en place dans le code :
 À configurer côté **nginx** (obligatoire en production) — voir [`nginx/africamenu.conf.example`](nginx/africamenu.conf.example) :
 
 ```nginx
+# Pages HTML : jamais de cache long (connexion, admin, menu public)
+location ~ ^/frontend/pages/[^/]+\.html$ {
+  expires -1;            # => Cache-Control: no-cache
+  try_files $uri =404;
+}
+
 # CSS/JS de l'app (chemins absolus /frontend/css/ et /frontend/js/ dans le HTML)
 location /frontend/ {
-  alias /var/www/africamenu/frontend/;
-  expires 7d;
-  add_header Cache-Control "public, max-age=604800";
+  expires 30d;
+  try_files $uri =404;
 }
 
 # Landing + images marketing
 location /assets/ {
-  alias /var/www/africamenu/assets/;
   expires 30d;
-  add_header Cache-Control "public, max-age=2592000, immutable";
+  try_files $uri =404;
 }
 
 # Raccourcis legacy (anciennes URLs /css/ et /js/) — optionnel
-location /css/ { alias /var/www/africamenu/frontend/css/; }
-location /js/  { alias /var/www/africamenu/frontend/js/; }
+location /css/ { alias /var/www/africamenu/frontend/css/; expires 30d; }
+location /js/  { alias /var/www/africamenu/frontend/js/;  expires 30d; }
 ```
+
+> ⚠️ **Pas de `add_header` dans une `location`** : nginx supprime alors **tous** les en-têtes de sécurité du bloc `server` (HSTS, X-Frame-Options, nosniff…) pour cette location. Utiliser uniquement `expires`. **Pas de `^~`** sur `/frontend/`, `/assets/`, `/uploads/` : il désactive les règles de blocage (voir « Sécurité nginx » ci-dessous).
 
 Sans `location /frontend/`, le menu public (`/menu/<slug>`) et la connexion renvoient **404** sur `config.js`, `menu-client.css`, etc.
 
@@ -376,7 +382,7 @@ Sans `location /frontend/`, le menu public (`/menu/<slug>`) et la connexion renv
 ```nginx
 client_max_body_size 64M;
 
-location /api/ {
+location ^~ /api/ {          # ^~ : l'API n'est pas évaluée par les regex de blocage
   client_max_body_size 64M;
   proxy_read_timeout 120s;
   proxy_send_timeout 120s;
@@ -385,6 +391,35 @@ location /api/ {
 ```
 
 La limite applicative (Multer) est configurable en admin (**1–64 Mo**, défaut **5 Mo**) ; nginx doit rester au moins égale à la valeur admin.
+
+### Sécurité nginx — fichiers internes bloqués (obligatoire)
+
+`root /var/www/africamenu` pointe sur **tout le dépôt** (`.git`, `backend/.env`, `backups/`, code source…). Les deux configurations du dépôt ([`nginx/africamenu.vps.conf`](nginx/africamenu.vps.conf) et [`nginx/africamenu.conf.example`](nginx/africamenu.conf.example)) contiennent un bloc « Blocage des fichiers internes » qui renvoie **404** pour :
+
+- tout chemin contenant un fichier/dossier caché (`/.git/`, `/.env`, `/backend/.env.save`, `/.idea/`, `/.vscode/`…) — sauf `/.well-known/` (attention : un fichier `.txt` sous `/.well-known/`, ex. `security.txt`, reste bloqué par la règle des extensions ; lui créer une `location =` dédiée si nécessaire) ;
+- `/backend/`, `/backups/`, `/node_modules/`, `/scripts/`, `/nginx/`, `/postman/`, `/docs/`, `/dossier de resto/` ;
+- `/assets/images/design img/` (documents internes), `/ancien-dashboard.css`, `/fiveserver.config.js` ;
+- les extensions de dumps, archives, configs, documents et sorties de process (`.sql`, `.gz`, `.zip`, `.bak`, `.md`, `.txt`, `.yml`, `.conf`, `.pem`, `.pptx`, `.out`, `.pid`…), `robots.txt` restant servi par sa `location =` ;
+- les manifestes de dépendances et fichiers de build/process, à toute profondeur : `package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `composer.json`, `Dockerfile`, `Makefile`, `Procfile`, `*.config.js` / `.cjs` / `.mjs` / `.ts` (ex. `ecosystem.config.js` de PM2) — `/frontend/js/config.js` reste public ;
+- **à la racine, liste blanche** : seuls `index.html`, `robots.txt`, `favicon.ico`, `favicon-48x48.png`, `apple-touch-icon.png`, `android-chrome-192x192.png` (logo des données structurées de `index.html`), `site.webmanifest`, `mon-menu.html` (ancienne URL, aucun fichier à la racine) et un éventuel `google<hex>.html` (vérification Search Console) sont servis ; tout autre fichier racine renvoie 404 (dont `android-chrome-512x512.png`, référencé nulle part : les manifestes utilisent `/frontend/android-chrome-512x512.png`). Pour publier un nouveau fichier à la racine, l’ajouter à cette liste dans **les deux** fichiers nginx.
+
+Règles à respecter en modifiant la config :
+
+1. Ces `location ~` doivent rester **avant** toute autre `location` regex (la première regex qui correspond gagne).
+2. Ne pas ajouter `^~` aux préfixes statiques (`/frontend/`, `/assets/`, `/uploads/`, `/css/`, `/js/`) : `^~` empêche l’évaluation des regex de blocage. Seuls `/api/` et `/upload` (proxy Express) l’utilisent.
+3. Garder les deux fichiers nginx du dépôt **identiques** sur ce bloc, et reporter toute modification faite directement sur le VPS dans le dépôt.
+
+Vérification après chaque rechargement de nginx (code HTTP uniquement : requêtes **HEAD** `-I`, le contenu des fichiers n’est jamais téléchargé) :
+
+```bash
+for p in /.git/config /backend/.env /backend/.env.save /backend/src/server.js /backups/ /DEPLOY.md /nginx/africamenu.vps.conf; do
+  printf '%-28s ' "$p"; curl -s -I -o /dev/null -w '%{http_code}\n' "https://www.africamenu.com$p"; done
+# attendu : 404 sur chaque ligne — tout autre code (200, 301, 403…) est un échec à corriger
+
+curl -sI https://www.africamenu.com/frontend/pages/login.html | grep -iE 'x-frame|strict-transport|x-content-type|cache-control'
+# attendu (4 lignes) : X-Frame-Options: SAMEORIGIN, Strict-Transport-Security: max-age=…,
+#                      X-Content-Type-Options: nosniff, Cache-Control: no-cache
+```
 
 ### Erreur 500 sur `/frontend/pages/*.html`
 
@@ -399,14 +434,14 @@ Symptôme : l’API répond (`/api/health` → 200) mais les pages statiques ren
    ls -la /var/www/africamenu/frontend/pages/categories.html
    ls -la /var/www/africamenu/index.html
    ```
-3. **Ne pas utiliser `alias` pour `/frontend/`** si `root` pointe déjà sur la racine du dépôt — les alias mal placés provoquent des 500. Utilisez la config simplifiée de [`nginx/africamenu.conf.example`](nginx/africamenu.conf.example) (seul `/uploads/` reste en alias).
+3. **Ne pas utiliser `alias` pour `/frontend/`** si `root` pointe déjà sur la racine du dépôt — les alias mal placés provoquent des 500. Dans les configurations du dépôt, seuls `/uploads/`, `/css/` et `/js/` utilisent `alias` (ainsi que `/assets/` dans [`nginx/africamenu.conf.example`](nginx/africamenu.conf.example) ; [`nginx/africamenu.vps.conf`](nginx/africamenu.vps.conf) sert `/assets/` via `root` + `try_files`). `/frontend/` passe toujours par `root` + `try_files`.
 4. Si HTTPS (Certbot) : appliquez les mêmes `location` dans le bloc `listen 443 ssl`, pas seulement le port 80.
 5. Recharger :
    ```bash
    sudo nginx -t && sudo systemctl reload nginx
-   curl -sI https://africamenu.com/frontend/pages/login.html
+   curl -sI https://www.africamenu.com/frontend/pages/login.html | head -1
    ```
-   Attendu : **200 OK** (pas 500).
+   Attendu : **`HTTP/2 200`** (pas 500). Utiliser `www.` : le domaine sans `www` répond volontairement `301` vers `https://www.africamenu.com`.
 
 ### Réécriture des URLs publiques propres
 
@@ -422,10 +457,12 @@ location /menu/ {
 }
 
 # Ancien format /<slug> → redirection canonique
-location ~ ^/(?!api/|uploads/|css/|js/|frontend/|assets/|restaurant/|menu/|favicon\.ico|robots\.txt|sitemap\.xml|health)([^/.]+)$ {
+location ~ ^/(?!api/|uploads/|css/|js/|frontend/|assets/|restaurant/|menu/|upload|favicon\.ico|robots\.txt|sitemap\.xml|health)([^/.]+)$ {
   return 301 /restaurant/$1;
 }
 ```
+
+Dans les configurations réelles, cette regex est placée **après** les regex de blocage des fichiers internes (voir « Sécurité nginx »).
 
 Voir [`nginx/africamenu.conf.example`](nginx/africamenu.conf.example) pour la config complète (`/health`, `/sitemap.xml`, `client_max_body_size`, etc.).
 
@@ -464,6 +501,8 @@ npm run assets:webp -- --apply --update-refs   # conversion + MAJ index.html / f
 
 Un rapport des fichiers code modifiés est écrit dans `backend/scripts/assets-webp-ref-report.json`.
 
+> `docs/img/` est converti par ce script mais n’est **pas servi** en production (nginx bloque `/docs/`). Seuls `assets/images/` et `frontend/` sont publics.
+
 ---
 
 ## Stockage des uploads
@@ -489,23 +528,248 @@ Pointer `A` (et `AAAA` si IPv6) vers l’IP du VPS :
 | `africamenu.com` | IP du VPS   |
 | `www.africamenu.com` | IP du VPS ou CNAME vers `@ |
 
-### 2. Certificat Let’s Encrypt (Certbot)
+### 2. Configuration nginx et certificat Let’s Encrypt (Certbot)
+
+> ⚠️ **Ne jamais copier directement** un fichier du dépôt sur `/etc/nginx/sites-available/…` : la config active peut contenir des lignes ajoutées par Certbot (`# managed by Certbot`) et des règles ajoutées à la main, et un fichier invalide laissé en place casserait nginx au prochain redémarrage. Utiliser la procédure **A** (nouveau serveur) ou **B** (serveur déjà en production). Fichier de référence : [`nginx/africamenu.vps.conf`](nginx/africamenu.vps.conf) ([`nginx/africamenu.conf.example`](nginx/africamenu.conf.example) en est une variante commentée, avec le même bloc de sécurité).
+
+#### A. Nouveau serveur (aucune configuration AfricaMenu existante)
+
+**Pourquoi un bloc HTTP provisoire.** La vraie configuration (`africamenu.vps.conf`) référence des fichiers `/etc/letsencrypt/…` qui n’existent pas encore : l’installer en premier ferait échouer `nginx -t`. Il faut donc obtenir le certificat d’abord. Or `certbot certonly --nginx` valide le domaine par le défi HTTP‑01 : Let’s Encrypt appelle `http://<domaine>/.well-known/acme-challenge/<jeton>` et le plugin nginx de Certbot doit injecter temporairement ce chemin dans un bloc `server` qui répond pour ce domaine. **Sans bloc dont le `server_name` correspond, le résultat dépend de la version de Certbot et de la config par défaut du serveur** (bloc temporaire généré sur le port 80, ou échec « no matching server block ») : on ne s’y fie pas. La procédure installe donc un bloc **HTTP provisoire** avec exactement `server_name africamenu.com www.africamenu.com`, qui ne sert **aucun fichier** (404 partout), puis le remplace par la vraie configuration.
+
+**Prérequis** (la procédure échoue sinon) :
+
+- DNS : `africamenu.com` **et** `www.africamenu.com` pointent vers ce VPS (enregistrements `A`). S’il existe des enregistrements `AAAA`, ils doivent aussi pointer vers ce VPS : Let’s Encrypt les utilise en priorité.
+- Ports **80** et **443** ouverts (UFW : `Nginx Full`, ou `80/tcp` et `443/tcp`), nginx installé et actif.
+- Dépôt déjà présent dans `/var/www/africamenu` (avec `nginx/africamenu.vps.conf`).
+- Paquets : `certbot` et `python3-certbot-nginx`.
+- Quota Let’s Encrypt (5 certificats identiques par semaine) : toujours passer d’abord le test `--dry-run` (serveur de test, sans quota).
+
+Exécuter les étapes **une par une, dans le même terminal**. Chaque étape vérifie la précédente et affiche `STOP` sans rien modifier en cas de problème.
 
 ```bash
-sudo apt update
-sudo apt install -y certbot python3-certbot-nginx
+# A.0) Paquets Certbot, puis contrôles préalables (lecture seule)
+sudo apt update && sudo apt install -y certbot python3-certbot-nginx
+dig +short A africamenu.com;    dig +short A www.africamenu.com      # = IPv4 de ce VPS
+dig +short AAAA africamenu.com; dig +short AAAA www.africamenu.com   # vide, ou IPv6 de ce VPS
+hostname -I                                                          # adresses de ce VPS, pour comparer
+sudo ufw status | grep -E "Nginx Full|80/tcp|443/tcp"
+systemctl is-active nginx
+sudo test -f /var/www/africamenu/nginx/africamenu.vps.conf && echo "Dépôt OK"
+```
 
-# Copier / activer la config nginx (HTTP seul d’abord si besoin)
-sudo cp /var/www/africamenu/nginx/africamenu.conf.example /etc/nginx/sites-available/africamenu
-sudo ln -sf /etc/nginx/sites-available/africamenu /etc/nginx/sites-enabled/
-sudo nginx -t && sudo systemctl reload nginx
+```bash
+# A.1) Bloc HTTP provisoire (aucun fichier servi), uniquement pour obtenir le certificat
+CONF=/etc/nginx/sites-available/africamenu
+LINK=/etc/nginx/sites-enabled/africamenu
+NEW=/var/www/africamenu/nginx/africamenu.vps.conf
+BOOT=/etc/nginx/sites-available/africamenu-bootstrap
+BOOT_LINK=/etc/nginx/sites-enabled/africamenu-bootstrap
+BOOT_OK=0; CERT_OK=0
+if sudo test -e "$CONF" || sudo test -e "$LINK"; then
+  echo "STOP : une configuration AfricaMenu existe déjà → utiliser la procédure B."
+elif sudo test -e "$BOOT" || sudo test -e "$BOOT_LINK"; then
+  echo "STOP : $BOOT existe déjà (procédure A déjà commencée ?) — vérifier son contenu avant de continuer."
+else
+  printf '%s\n' \
+    '# PROVISOIRE — procédure A de DEPLOY.md (obtention du certificat). Désactivé à l’étape A.4.' \
+    'server {' \
+    '  listen 80;' \
+    '  listen [::]:80;' \
+    '  server_name africamenu.com www.africamenu.com;' \
+    '  location / { return 404; }' \
+    '}' | sudo tee "$BOOT" >/dev/null
+  if sudo ln -s "$BOOT" "$BOOT_LINK" && sudo nginx -t && sudo systemctl reload nginx; then
+    BOOT_OK=1; echo "Bloc provisoire actif."
+  else
+    sudo rm -f "$BOOT_LINK" "$BOOT"   # retire uniquement les 2 fichiers créés à l'instant
+    echo "ÉCHEC : bloc provisoire retiré, configuration nginx inchangée."
+  fi
+fi
+```
 
-# Obtenir le certificat (Certbot modifie nginx ou utilise --nginx)
-sudo certbot --nginx -d africamenu.com -d www.africamenu.com
+```bash
+# A.2) Test à blanc (serveur de test Let's Encrypt), puis certificat réel
+#   --deploy-hook : avec « certonly », Certbot n'installe pas le certificat et ne recharge pas
+#   nginx après un renouvellement ; sans ce hook, nginx servirait l'ancien certificat jusqu'à
+#   expiration. Le hook est enregistré dans /etc/letsencrypt/renewal/africamenu.com.conf.
+if [ "$BOOT_OK" != 1 ]; then
+  echo "STOP : bloc provisoire non actif (A.1)"
+elif ! sudo certbot certonly --nginx --dry-run -d africamenu.com -d www.africamenu.com; then
+  echo "STOP : test à blanc en échec (DNS, port 80, pare-feu ?) — ne pas demander le certificat réel."
+elif sudo certbot certonly --nginx -d africamenu.com -d www.africamenu.com \
+       --deploy-hook "systemctl reload nginx"; then
+  echo "Certificat obtenu."
+else
+  echo "STOP : échec de l'obtention du certificat réel."
+fi
+```
 
-# Renouvellement auto (timer systemd Certbot)
+```bash
+# A.3) Vérifier les fichiers dont dépend nginx/africamenu.vps.conf
+CERT_OK=1
+for f in /etc/letsencrypt/live/africamenu.com/fullchain.pem \
+         /etc/letsencrypt/live/africamenu.com/privkey.pem \
+         /etc/letsencrypt/options-ssl-nginx.conf \
+         /etc/letsencrypt/ssl-dhparams.pem; do
+  if sudo test -s "$f"; then echo "OK        $f"; else echo "MANQUANT  $f"; CERT_OK=0; fi
+done
+# Si MANQUANT :
+#  - live/africamenu.com/… : vérifier « sudo certbot certificates » (un ancien certificat peut avoir
+#    créé live/africamenu.com-0001) — ne pas modifier la config pour s'y adapter sans comprendre pourquoi.
+#  - ssl-dhparams.pem : sudo openssl dhparam -out /etc/letsencrypt/ssl-dhparams.pem 2048
+#  - options-ssl-nginx.conf : normalement installé par le plugin nginx de Certbot ; s'il manque, STOP
+#    (vérifier le paquet python3-certbot-nginx) — ne pas écrire ce fichier à la main.
+# Après correction, relancer A.3 avant A.4.
+```
+
+```bash
+# A.4) Remplacer le bloc provisoire par la configuration AfricaMenu
+if [ "$CERT_OK" != 1 ]; then
+  echo "STOP : fichiers TLS manquants (A.3)"
+elif sudo test -e "$CONF" || sudo test -e "$LINK"; then
+  echo "STOP : une configuration AfricaMenu existe déjà → utiliser la procédure B."
+elif ! { sudo cp "$NEW" "$CONF" && sudo cmp -s "$NEW" "$CONF" && sudo ln -s "$CONF" "$LINK"; }; then
+  sudo rm -f "$LINK" "$CONF"
+  echo "ÉCHEC de la copie : rien n'est installé, bloc provisoire toujours actif."
+else
+  sudo rm -f "$BOOT_LINK"            # désactive le bloc provisoire (même server_name) ; $BOOT est conservé
+  if sudo nginx -t && sudo systemctl reload nginx && sudo systemctl is-active --quiet nginx; then
+    echo "Configuration AfricaMenu installée et rechargée."
+  else
+    sudo rm -f "$LINK" "$CONF"; sudo ln -s "$BOOT" "$BOOT_LINK"
+    echo "ÉCHEC : configuration AfricaMenu retirée, bloc provisoire réactivé — nginx NON rechargé avec la nouvelle configuration."
+    sudo nginx -t
+    sudo systemctl is-active --quiet nginx || echo "ALERTE : nginx n'est pas actif — vérifier « sudo systemctl status nginx »."
+  fi
+fi
+```
+
+```bash
+# A.5) Vérifications : boucle curl de la section « Sécurité nginx », puis renouvellement à blanc
+#      (le plugin nginx utilisera cette fois le bloc port 80 de la vraie configuration)
 sudo certbot renew --dry-run
 ```
+
+Le fichier provisoire `/etc/nginx/sites-available/africamenu-bootstrap` reste sur le disque, **désactivé** ; il peut être supprimé à la main une fois l’installation validée.
+
+#### B. VPS déjà en production (mise à jour de la configuration)
+
+Exécuter les étapes **une par une, dans le même terminal** (les variables de l’étape 0 sont réutilisées). Chaque étape vérifie que la précédente a réussi (`READY`, `BACKUP_OK`, `CAND_OK`) : sinon elle affiche `STOP` **sans rien modifier**. L’étape 0 définit aussi la fonction `restore_backup`, utilisée par les étapes 4 et 6. Si une étape affiche `STOP` ou une erreur, **ne pas continuer**.
+
+```bash
+# 0) Variables, fonction de restauration et contrôles préalables
+READY=0; BACKUP_OK=0; CAND_OK=0
+NEW=/var/www/africamenu/nginx/africamenu.vps.conf      # version du dépôt (après git pull)
+LINK=/etc/nginx/sites-enabled/africamenu
+CONF=$(sudo readlink -f "$LINK")                       # fichier réellement actif
+BACKUP_DIR=/root/nginx-backups                         # hors du dossier web
+STAMP=$(date +%Y%m%d-%H%M%S)
+BAK="$BACKUP_DIR/africamenu.$STAMP.conf"
+CAND="$BACKUP_DIR/africamenu.$STAMP.candidate.conf"
+restore_backup() {   # remet la sauvegarde en place ET vérifie le résultat octet par octet
+  if sudo cp -p "$BAK" "$CONF" && sudo cmp -s "$BAK" "$CONF"; then
+    echo "Configuration précédente restaurée dans $CONF."; return 0
+  fi
+  echo "ALERTE : restauration impossible — NE PAS redémarrer nginx ; restaurer à la main : sudo cp -p $BAK $CONF"; return 1
+}
+if [ -z "$CONF" ] || ! sudo test -f "$CONF"; then
+  echo "STOP : fichier actif introuvable ($LINK)"
+elif ! sudo test -f "$NEW"; then
+  echo "STOP : $NEW introuvable (git pull effectué ?)"
+elif sudo test -e "$BAK" || sudo test -e "$CAND"; then
+  echo "STOP : une sauvegarde $STAMP existe déjà — relancer l'étape 0 (jamais d'écrasement de sauvegarde)"
+elif ! sudo nginx -t; then
+  echo "STOP : la configuration ACTUELLE est déjà invalide — la corriger avant toute mise à jour"
+else
+  READY=1; echo "Étape 0 OK — fichier actif : $CONF"
+fi
+```
+
+```bash
+# 1) Sauvegarde de la configuration active (fichier + vue complète chargée par nginx)
+#    Dossier root:root 700 (chmod/chown appliqués même s'il existait déjà : mkdir -m ne les corrige pas).
+if [ "$READY" = 1 ]; then
+  sudo mkdir -p "$BACKUP_DIR" && sudo chown root:root "$BACKUP_DIR" && sudo chmod 700 "$BACKUP_DIR"
+  sudo cp -p "$CONF" "$BAK"
+  sudo nginx -T 2>/dev/null | sudo tee "$BACKUP_DIR/nginx-T.$STAMP.txt" >/dev/null
+  if [ "$(sudo stat -c '%a %U' "$BACKUP_DIR")" = "700 root" ] && sudo cmp -s "$CONF" "$BAK"; then
+    BACKUP_OK=1; echo "Sauvegarde OK : $BAK"
+  else
+    echo "STOP : sauvegarde invalide ou droits du dossier incorrects ($(sudo stat -c '%a %U' "$BACKUP_DIR"))"
+  fi
+else
+  echo "STOP : étape 0 non validée"
+fi
+```
+
+```bash
+# 2) Comparaison OBLIGATOIRE entre la config active et la version du dépôt
+#   lignes « - » : présentes UNIQUEMENT sur le VPS → lignes Certbot, règles ajoutées à la main… à conserver
+#   lignes « + » : nouveautés du dépôt
+if [ "$BACKUP_OK" = 1 ]; then
+  sudo diff -u "$CONF" "$NEW" | less
+  sudo grep -n "managed by Certbot" "$CONF"
+else
+  echo "STOP : sauvegarde (étape 1) non faite"
+fi
+```
+
+```bash
+# 3) Préparer une version candidate (jamais directement dans le fichier actif)
+if [ "$BACKUP_OK" != 1 ]; then
+  echo "STOP : sauvegarde (étape 1) non faite"
+elif ! { sudo cp "$NEW" "$CAND" && sudo cmp -s "$NEW" "$CAND"; }; then
+  echo "STOP : copie de la version candidate en échec"
+else
+  sudo nano "$CAND"                 # reporter les lignes Certbot et les règles manuelles à conserver
+  sudo diff -u "$CONF" "$CAND"      # ne doit plus montrer QUE les changements voulus
+  CAND_OK=1
+fi
+```
+
+```bash
+# 4) Installation. Ordre strict : copie vérifiée → nginx -t → rechargement → contrôle « actif ».
+#    Le message de réussite n'est affiché QUE si les quatre réussissent ; sinon la sauvegarde est restaurée.
+if [ "$BACKUP_OK" != 1 ] || [ "$CAND_OK" != 1 ] || ! sudo test -s "$CAND"; then
+  echo "STOP : sauvegarde (étape 1) ou version candidate (étape 3) manquante — rien n'est installé"
+elif ! { sudo cp "$CAND" "$CONF" && sudo cmp -s "$CAND" "$CONF"; }; then
+  echo "ÉCHEC de la copie de la candidate vers $CONF."
+  restore_backup
+  echo "nginx NON rechargé (il continue avec la configuration en mémoire)."
+elif ! sudo nginx -t; then
+  echo "ÉCHEC nginx -t sur la nouvelle configuration."
+  restore_backup && sudo nginx -t   # doit de nouveau afficher « syntax is ok »
+  echo "nginx NON rechargé (il continue avec la configuration en mémoire)."
+elif ! { sudo systemctl reload nginx && sudo systemctl is-active --quiet nginx; }; then
+  echo "ÉCHEC du rechargement de nginx — retour à la configuration précédente."
+  if restore_backup && sudo nginx -t && sudo systemctl reload nginx && sudo systemctl is-active --quiet nginx; then
+    echo "Configuration précédente rechargée."
+  else
+    echo "ALERTE : vérifier immédiatement « sudo systemctl status nginx » et « sudo nginx -t »."
+  fi
+else
+  echo "Nouvelle configuration active (copie vérifiée, nginx -t OK, rechargement OK, nginx actif)."
+fi
+```
+
+5. Vérifier immédiatement : boucle `curl` de la section « Sécurité nginx », pages publiques, connexion, upload d’image, menu public, `/health`, `/sitemap.xml`, puis `sudo certbot renew --dry-run`.
+6. Retour arrière si un problème apparaît **après** le rechargement :
+
+```bash
+if [ "$BACKUP_OK" != 1 ]; then
+  echo "Variables perdues : utiliser la procédure manuelle ci-dessous"
+elif restore_backup && sudo nginx -t && sudo systemctl reload nginx && sudo systemctl is-active --quiet nginx; then
+  echo "Configuration précédente rétablie et rechargée."
+else
+  echo "ÉCHEC du retour arrière — ne pas redémarrer nginx ; vérifier « sudo nginx -t » et « sudo systemctl status nginx »."
+fi
+# Si le terminal a été fermé (variables perdues) — choisir la sauvegarde dans la liste :
+#   sudo ls -lt /root/nginx-backups/
+#   B=/root/nginx-backups/africamenu.<date>.conf; C=/etc/nginx/sites-available/africamenu
+#   sudo cp -p "$B" "$C" && sudo cmp -s "$B" "$C" && sudo nginx -t && sudo systemctl reload nginx && echo "Rétabli"
+```
+
+**Sauvegardes** : `/root/nginx-backups/` (dossier `root:root`, droits `700`, hors du dossier web) contient pour chaque mise à jour la configuration d’origine (`africamenu.<date>.conf`, droits d’origine conservés par `cp -p` pour pouvoir la restaurer telle quelle), la version candidate et la sortie complète de `nginx -T`. Aucune étape ne les supprime ni ne les écrase (l’étape 0 s’arrête si le nom existe déjà). Les conserver au moins jusqu’à validation de la nouvelle configuration en production ; tout nettoyage ultérieur est manuel.
 
 **Important :** les blocs `location` (`/api/`, `/health`, `/sitemap.xml`, `/restaurant/`, etc.) doivent exister dans le **`server { listen 443 ssl … }`**, pas seulement sur le port 80. Sinon le site HTTPS répond mais `/health` ou `/sitemap.xml` renvoient `index.html`.
 

@@ -1,16 +1,15 @@
-# AfricaMenu — configuration nginx (exemple production)
-# Copier vers : /etc/nginx/sites-available/africamenu
-# Puis : sudo ln -sf /etc/nginx/sites-available/africamenu /etc/nginx/sites-enabled/
+# AfricaMenu — configuration nginx (exemple production, variante commentée de
+# nginx/africamenu.vps.conf, avec le même bloc de sécurité)
+#
+# NE PAS copier directement vers /etc/nginx/sites-available/ : suivre DEPLOY.md,
+# section « 2. Configuration nginx et certificat Let’s Encrypt » :
+#   - procédure A : nouveau serveur — certificat obtenu D’ABORD
+#     (certbot certonly --nginx), puis installation protégée avec nginx -t ;
+#   - procédure B : VPS en production — sauvegarde, comparaison, version candidate,
+#     nginx -t avec restauration automatique, rechargement seulement si le test réussit.
 #
 # Chemins : adapter /var/www/africamenu si besoin.
-#
-# AVANT Certbot (tests HTTP uniquement) :
-#   - Commentez le bloc « redirection HTTP → HTTPS »
-#   - Dupliquez le bloc « server HTTPS » en listen 80 sans lignes ssl_*
-#
-# APRÈS Certbot :
-#   - Gardez les deux blocs ci-dessous
-#   - Vérifiez que ssl_certificate pointe vers vos fichiers Let’s Encrypt
+# Vérifiez que ssl_certificate pointe vers vos fichiers Let’s Encrypt.
 
 # --- Redirection HTTP → HTTPS -------------------------------------------------
 server {
@@ -86,8 +85,68 @@ server {
     text/plain
     text/xml;
 
+  # RÈGLE : aucun add_header dans les location ci-dessous. Un add_header dans une
+  # location ANNULE tous ceux du bloc server (HSTS, X-Frame-Options, nosniff…).
+  # Pour le cache, utiliser uniquement « expires » (qui n'est pas un add_header).
+
+  # --- Blocage des fichiers internes (root = tout le dépôt) -------------------
+  # Ces regex DOIVENT rester avant toute autre location regex. Elles s'appliquent
+  # à toutes les location préfixe SANS ^~ (/, /frontend/, /assets/, /uploads/,
+  # /css/, /js/, /menu/, /restaurant/). Seules /api/ et /upload (^~, proxy Express)
+  # et les location exactes (=) n'y passent pas.
+  location ~ /\.(?!well-known/) {
+    # .git, .env, .env.save, .gitignore, .idea, .vscode, .postman…
+    return 404;
+  }
+
+  location ~* "^/(backend|backups|node_modules|scripts|nginx|postman|docs|dossier de resto)(/|$)" {
+    return 404;
+  }
+
+  location ~* "^/(assets/images/design img/|ancien-dashboard\.css$|fiveserver\.config\.js$)" {
+    # documents internes (présentations, BMC, captures) et fichiers de dev
+    return 404;
+  }
+
+  location ~* \.(env|save|bak|old|orig|swp|tmp|sql|sqlite|db|dump|gz|tgz|tar|zip|7z|rar|md|log|txt|ya?ml|conf|cnf|ini|lock|sh|ps1|bat|pem|key|crt|pptx?|pptm|docx?|xlsx?|csv|out|pid)(\.|$) {
+    # dumps, archives, sauvegardes, configs, documents, sorties de process (robots.txt : location exacte, prioritaire)
+    return 404;
+  }
+
+  location ~* "(^|/)(package(-lock)?\.json|npm-shrinkwrap\.json|composer\.json|Dockerfile|Makefile|Procfile|[^/]+\.config\.[cm]?[jt]s)$" {
+    # manifestes de dépendances, fichiers de build et de process (ecosystem.config.js PM2,
+    # fiveserver.config.js, vite.config.ts…), à n'importe quelle profondeur.
+    # N'affecte pas /frontend/js/config.js (pas de « .config. » dans le nom).
+    return 404;
+  }
+
+  location ~ "^/(?!(index\.html|robots\.txt|favicon\.ico|favicon-48x48\.png|apple-touch-icon\.png|android-chrome-192x192\.png|site\.webmanifest|mon-menu\.html|google[0-9a-f]+\.html)$)[^/]*\.[^/]*$" {
+    # Racine du dépôt : LISTE BLANCHE des seuls fichiers référencés (index.html, manifestes,
+    # données structurées). Tout autre fichier à la racine (avec un point dans le nom) → 404 :
+    # package.json, ecosystem.config.js, nohup.out, ancien-dashboard.css, android-chrome-512x512.png…
+    # mon-menu.html : ancien lien conservé (location = /mon-menu.html, prioritaire de toute façon).
+    # google<hex>.html : fichier de vérification Search Console éventuel.
+    # Les chemins racine SANS point (/<slug>) restent gérés par la redirection plus bas.
+    return 404;
+  }
+
   # --- API Express (port 4000) ------------------------------------------------
-  location /api/ {
+  # ^~ : l'API n'est jamais évaluée par les regex de blocage ci-dessus.
+  location ^~ /api/ {
+    client_max_body_size 64M;
+    proxy_pass http://127.0.0.1:4000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 120s;
+    proxy_send_timeout 120s;
+  }
+
+  # Upload legacy (POST /upload) — identique à nginx/africamenu.vps.conf.
+  # ^~ : /uploads/ (préfixe plus long, sans ^~) reste prioritaire pour les images.
+  location ^~ /upload {
     client_max_body_size 64M;
     proxy_pass http://127.0.0.1:4000;
     proxy_http_version 1.1;
@@ -125,22 +184,37 @@ server {
     proxy_set_header Host www.africamenu.com;
     proxy_set_header X-Forwarded-Proto https;
     expires 1h;
-    add_header Cache-Control "public, max-age=3600";
+  }
+
+  location = /robots.txt {
+    try_files /robots.txt =404;
+    access_log off;
+  }
+
+  location = /favicon.ico {
+    try_files /favicon.ico =404;
+    access_log off;
+    expires 30d;
+  }
+
+  location = /favicon-48x48.png {
+    try_files /favicon-48x48.png =404;
+    access_log off;
+    expires 30d;
   }
 
   # --- Fichiers statiques -----------------------------------------------------
+  # Pas de ^~ : les regex de blocage doivent pouvoir s'appliquer.
   location /uploads/ {
     alias /var/www/africamenu/backend/uploads/;
     access_log off;
     expires 30d;
-    add_header Cache-Control "public, max-age=2592000, immutable";
   }
 
   location /assets/ {
     alias /var/www/africamenu/assets/;
     access_log off;
     expires 30d;
-    add_header Cache-Control "public, max-age=2592000, immutable";
   }
 
   # Raccourcis legacy (/css/, /js/) — le HTML utilise /frontend/css/ et /frontend/js/
@@ -148,25 +222,35 @@ server {
     alias /var/www/africamenu/frontend/css/;
     access_log off;
     expires 30d;
-    add_header Cache-Control "public, max-age=2592000, immutable";
   }
 
   location /js/ {
     alias /var/www/africamenu/frontend/js/;
     access_log off;
     expires 30d;
-    add_header Cache-Control "public, max-age=2592000, immutable";
   }
 
   location = /frontend/pages/register.html {
     return 301 /frontend/pages/login.html;
   }
 
-  location ^~ /frontend/ {
+  # Pages HTML (connexion, tableau de bord, admin, menu public) : jamais en cache
+  # long. « expires -1 » => Cache-Control: no-cache (revalidation à chaque visite).
+  # Atteint aussi via /menu/ et /restaurant/ (redirection interne vers mon-menu.html).
+  location ~ ^/frontend/pages/[^/]+\.html$ {
+    expires -1;
+    try_files $uri =404;
+  }
+
+  location /frontend/ {
     access_log off;
     expires 30d;
-    add_header Cache-Control "public, max-age=2592000, immutable";
     try_files $uri =404;
+  }
+
+  # Landing (servie via « index » ou le repli de location /) : pas de cache long.
+  location = /index.html {
+    expires -1;
   }
 
   # Menus publics
@@ -178,15 +262,18 @@ server {
     try_files $uri $uri/ /frontend/pages/mon-menu.html;
   }
 
+  # Ancien lien /mon-menu.html?id=… → /menu/<id>. Le fichier est servi DANS cette location
+  # (try_files sans redirection interne) : d'où expires -1 ici aussi.
   location = /mon-menu.html {
     if ($arg_id) {
       return 301 /menu/$arg_id;
     }
+    expires -1;
     try_files /frontend/pages/mon-menu.html =404;
   }
 
   # Ancien format /<slug> → redirection canonique /restaurant/<slug>
-  location ~ ^/(?!api/|uploads/|css/|js/|frontend/|assets/|restaurant/|menu/|favicon\.ico|robots\.txt|sitemap\.xml|health)([^/.]+)$ {
+  location ~ ^/(?!api/|uploads/|css/|js/|frontend/|assets/|restaurant/|menu/|upload|favicon\.ico|robots\.txt|sitemap\.xml|health)([^/.]+)$ {
     return 301 /restaurant/$1;
   }
 

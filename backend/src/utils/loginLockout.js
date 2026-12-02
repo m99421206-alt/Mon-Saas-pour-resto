@@ -21,11 +21,13 @@ function makeKey(email, ip) {
   return normalizeEmail(email) + "::" + String(ip || "unknown");
 }
 
+/**
+ * IP réelle du client. On ne lit JAMAIS X-Forwarded-For directement : sa première
+ * valeur est contrôlée par le client (nginx ne fait que compléter l'en-tête).
+ * req.ip applique "trust proxy" (server.js) : en production, c'est l'adresse
+ * ajoutée par nginx ; sans proxy de confiance, c'est l'adresse de la socket.
+ */
 function getClientIp(req) {
-  var forwarded = req.headers["x-forwarded-for"];
-  if (forwarded) {
-    return String(forwarded).split(",")[0].trim();
-  }
   return req.ip || (req.socket && req.socket.remoteAddress) || "unknown";
 }
 

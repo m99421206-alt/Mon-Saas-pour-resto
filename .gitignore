@@ -25,3 +25,6 @@ Thumbs.db
 .DS_Store
 # Temporary upload folder used by Drive integrations
 .tmp.driveupload/
+
+# IDE (fichiers locaux JetBrains / Android Studio)
+.idea/
