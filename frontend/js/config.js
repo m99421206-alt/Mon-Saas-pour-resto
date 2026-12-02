@@ -71,7 +71,7 @@
       typeof existingConfig.SUPPORT_WHATSAPP === "string" &&
       existingConfig.SUPPORT_WHATSAPP.trim() !== ""
         ? existingConfig.SUPPORT_WHATSAPP
-        : "22399421206",
+        : "22392420251",
     PUBLIC_SITE_ORIGIN:
       typeof existingConfig.PUBLIC_SITE_ORIGIN === "string" &&
       existingConfig.PUBLIC_SITE_ORIGIN !== ""

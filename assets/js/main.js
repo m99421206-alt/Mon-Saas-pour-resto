@@ -19,7 +19,7 @@
   const LANDING_SUPPORT_WHATSAPP =
     typeof window.AFRICA_LANDING_WHATSAPP === "string" && window.AFRICA_LANDING_WHATSAPP.trim()
       ? window.AFRICA_LANDING_WHATSAPP.trim()
-      : "22399421206";
+      : "22392420251";
   const REVEAL_SELECTOR = "[data-reveal], [data-reveal-group], .reveal";
   /** Après ce délai (depuis le boot), tous les `[data-reveal]` passent en `.is-visible`. ≥ idle scroll-reveal (2,2 s). */
   const LANDING_FALLBACK_MS = 2600;
@@ -143,11 +143,11 @@
 
     return new Promise((resolve, reject) => {
       const configScript = document.createElement("script");
-      configScript.src = "/frontend/js/config.js";
+      configScript.src = "/frontend/js/config.js?v=20261202";
       configScript.defer = true;
       configScript.onload = () => {
         const installScript = document.createElement("script");
-        installScript.src = "/assets/js/landing-install-request.js";
+        installScript.src = "/assets/js/landing-install-request.js?v=20261202";
         installScript.defer = true;
         installScript.onload = () => resolve();
         installScript.onerror = reject;

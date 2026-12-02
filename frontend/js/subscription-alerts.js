@@ -6,7 +6,7 @@
   "use strict";
 
   var BANNER_ID = "dash-sub-expiry-banner";
-  var DEFAULT_SUPPORT_WHATSAPP = "22399421206";
+  var DEFAULT_SUPPORT_WHATSAPP = "22392420251";
   /** Alerte affichée uniquement les N derniers jours avant échéance. */
   var ALERT_DAYS_BEFORE = 3;
 

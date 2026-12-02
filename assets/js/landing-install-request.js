@@ -82,7 +82,7 @@
       return "Indiquez votre numéro WhatsApp.";
     }
     if (normalizedWhatsapp === false) {
-      return "Numéro WhatsApp invalide. Exemple : 99 42 12 06";
+      return "Numéro WhatsApp invalide. Exemple : 92 42 02 51";
     }
 
     if (!raw.city) {

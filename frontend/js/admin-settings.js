@@ -507,7 +507,7 @@
         typeof cfg.SUPPORT_WHATSAPP === "string"
           ? cfg.SUPPORT_WHATSAPP.trim()
           : "";
-      var waDigits = waRaw.replace(/\D/g, "") || "22399421206";
+      var waDigits = waRaw.replace(/\D/g, "") || "22392420251";
       supportWaEl.textContent = "+" + waDigits;
     }
 
