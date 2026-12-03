@@ -3,7 +3,7 @@
  * Layout SaaS : sidebar fixe, header, cartes stats, tableau activité, responsive.
  */
 
-@import url("responsive-guard.css");
+@import url("responsive-guard.css?v=6103da6708");
 
 :root {
   --adm-bg: #f0f2f5;

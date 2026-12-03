@@ -91,7 +91,16 @@ function normalizeWhatsapp(value) {
   if (!value || typeof value !== "string") {
     return whatsappNumber;
   }
-  return value.replace(/[^\d]/g, "") || whatsappNumber;
+  // Format international exigé par wa.me : un numéro malien enregistré sans
+  // indicatif (8 chiffres) ouvrait un numéro invalide. Voir whatsapp-number.js.
+  if (window.AfricaMenuWhatsApp) {
+    return window.AfricaMenuWhatsApp.toInternationalDigits(value) || whatsappNumber;
+  }
+  let digits = value.trim().replace(/[^\d]/g, "").replace(/^00/, "");
+  if (digits.length === 8) {
+    digits = "223" + digits;
+  }
+  return digits || whatsappNumber;
 }
 
 function openExternalUrl(url) {

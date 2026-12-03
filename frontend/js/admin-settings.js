@@ -177,11 +177,11 @@
         ? plans.slice(0, 12)
         : [
             {
-              id: "starter",
+              id: "basic",
 
-              name: "Starter",
+              name: "Basic",
 
-              price_cfa: 0,
+              price_cfa: 3500,
 
               months: 1,
             },
@@ -226,6 +226,33 @@
 
       tbody.appendChild(tr);
     });
+  }
+
+  /**
+   * Formule unique imposée par le serveur (3 500 F CFA/mois) : tableau en
+   * lecture seule, boutons d'ajout / suppression / enregistrement masqués.
+   */
+  function applyPlansLock(locked) {
+    var tbody = document.getElementById("sett-plan-rows");
+    if (tbody) {
+      tbody.querySelectorAll("input").forEach(function (input) {
+        input.readOnly = locked;
+        input.setAttribute("aria-readonly", locked ? "true" : "false");
+      });
+      tbody.querySelectorAll(".plan-remove-btn").forEach(function (btn) {
+        btn.hidden = locked;
+      });
+    }
+    ["sett-save-plans", "sett-add-plan"].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.hidden = locked;
+    });
+    var lead = document.getElementById("sett-plans-lead");
+    if (lead && locked) {
+      lead.textContent =
+        "Formule unique AfricaMenu : 3 500 F CFA par mois. Ce tarif est fixé " +
+        "par la plateforme et n’est pas modifiable ici.";
+    }
   }
 
   function collectPlans() {
@@ -293,6 +320,7 @@
     );
 
     renderPlans(snap.subscription_plans);
+    applyPlansLock(snap.subscription_plans_locked === true);
 
     var td = Number(snap.trial_period_days);
 

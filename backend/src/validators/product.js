@@ -8,10 +8,27 @@ var { z } = require("zod");
 var { parseBody, parseParams } = require("./helpers");
 var { positiveIntId, boolTinyintInput, optionalBoolTinyintField } = require("./common");
 var { normalizeStoredImageUrl } = require("../utils/imageUrlValidation");
+var { MAX_PRODUCT_PRICE_CFA } = require("../config/productPricing");
+
+var PRICE_TYPE_MESSAGE = "Le prix doit être un nombre positif ou nul.";
+var PRICE_MIN_MESSAGE = "Le prix ne peut pas être négatif.";
+var PRICE_MAX_MESSAGE =
+  "Le prix ne doit pas dépasser " +
+  MAX_PRODUCT_PRICE_CFA.toLocaleString("fr-FR").replace(/\s/g, " ") +
+  " F CFA. Vérifiez qu’il n’y a pas un zéro de trop.";
+
+/** Prix d'un plat ou d'une taille : nombre fini, 0 ≤ prix ≤ MAX_PRODUCT_PRICE_CFA. */
+function priceField() {
+  return z.coerce
+    .number({ error: PRICE_TYPE_MESSAGE })
+    .finite(PRICE_TYPE_MESSAGE)
+    .min(0, PRICE_MIN_MESSAGE)
+    .max(MAX_PRODUCT_PRICE_CFA, PRICE_MAX_MESSAGE);
+}
 
 var variantSchema = z.object({
   name: z.string().trim().min(1).max(100),
-  price: z.coerce.number().finite().min(0),
+  price: priceField(),
   image: z.union([z.string(), z.null()]).optional(),
 });
 
@@ -23,12 +40,7 @@ var productBodySchema = z
       .min(1, "Le nom du produit est requis.")
       .max(255, "Le nom ne doit pas dépasser 255 caractères."),
     description: z.union([z.string(), z.null()]).optional(),
-    price: z.coerce
-      .number({
-        invalid_type_error: "Le prix doit être un nombre positif ou nul.",
-      })
-      .finite()
-      .min(0),
+    price: priceField(),
     category_id: positiveIntId,
     image: z.union([z.string(), z.null()]).optional(),
     has_sizes: optionalBoolTinyintField,

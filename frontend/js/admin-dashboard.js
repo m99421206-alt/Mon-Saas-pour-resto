@@ -292,7 +292,12 @@
   }
 
   function waDigits(raw) {
-    return String(raw || "").replace(/\D/g, "");
+    // Format international pour wa.me (ajoute 223 aux numéros maliens à 8 chiffres).
+    if (window.AfricaMenuWhatsApp) {
+      return window.AfricaMenuWhatsApp.toInternationalDigits(raw);
+    }
+    var d = String(raw || "").replace(/\D/g, "").replace(/^00/, "");
+    return d.length === 8 ? "223" + d : d;
   }
 
   function buildRestaurantWaUrl(digits, restaurantName) {

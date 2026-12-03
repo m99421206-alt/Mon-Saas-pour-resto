@@ -61,13 +61,28 @@ var updateRestaurantSchema = z
     var wa = parseWhatsappOptional(data.whatsapp);
     var themeRaw = data.theme_color || data.themeColor || "#FF7A00";
     var themeText = themeRaw == null ? "" : String(themeRaw).trim();
+    // Champ absent du corps => undefined => le contrôleur conserve la valeur
+    // actuelle. Avant, un PUT partiel (ex. nom seul) effaçait logo, bannière,
+    // description et WhatsApp, et supprimait les fichiers images du disque.
+    // Une valeur explicite (null ou "") continue de vider le champ.
+    function provided(a, b) {
+      return data[a] !== undefined || (b !== undefined && data[b] !== undefined);
+    }
     return {
       name: name,
-      description: desc,
-      whatsapp: wa.ok ? wa.value : null,
-      logoUrl: normalizeStoredImageUrl(data.logo_url || data.logoUrl),
-      bannerUrl: normalizeStoredImageUrl(data.banner_url || data.bannerUrl),
-      themeColor: themeText ? themeText.toUpperCase() : "#FF7A00",
+      description: provided("description") ? desc : undefined,
+      whatsapp: provided("whatsapp") ? (wa.ok ? wa.value : null) : undefined,
+      logoUrl: provided("logo_url", "logoUrl")
+        ? normalizeStoredImageUrl(data.logo_url || data.logoUrl)
+        : undefined,
+      bannerUrl: provided("banner_url", "bannerUrl")
+        ? normalizeStoredImageUrl(data.banner_url || data.bannerUrl)
+        : undefined,
+      themeColor: provided("theme_color", "themeColor")
+        ? themeText
+          ? themeText.toUpperCase()
+          : "#FF7A00"
+        : undefined,
     };
   });
 

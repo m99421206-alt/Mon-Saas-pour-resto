@@ -143,11 +143,11 @@
 
     return new Promise((resolve, reject) => {
       const configScript = document.createElement("script");
-      configScript.src = "/frontend/js/config.js?v=20261202";
+      configScript.src = "/frontend/js/config.js?v=85f6b0a1ab";
       configScript.defer = true;
       configScript.onload = () => {
         const installScript = document.createElement("script");
-        installScript.src = "/assets/js/landing-install-request.js?v=20261202";
+        installScript.src = "/assets/js/landing-install-request.js?v=21d0cbb5ec";
         installScript.defer = true;
         installScript.onload = () => resolve();
         installScript.onerror = reject;

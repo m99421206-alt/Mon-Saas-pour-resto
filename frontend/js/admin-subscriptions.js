@@ -33,6 +33,9 @@
   /** Clé de plan utilisée comme défaut lors du flux « Renouveler ». */
   var RENEW_DEFAULT_PLAN_KEY = "basic";
 
+  var PLAN_UNAVAILABLE_MESSAGE =
+    "Formule indisponible : seule la formule Basic (3 500 F CFA / mois) ou l’essai gratuit peuvent être attribués.";
+
   function escapeHtml(v) {
     return String(v == null ? "" : v)
       .replace(/&/g, "&amp;")
@@ -104,7 +107,11 @@
     }
 
     if (kind === "picker") {
-      appendPlanOption(sel, "", "— Ne pas modifier le plan —");
+      appendPlanOption(
+        sel,
+        "",
+        "— Ne pas modifier le plan (échéance passée : Basic 3 500 F) —",
+      );
       appendPlanOption(sel, "trial", "Essai (trial)");
       appendCatalog();
     } else if (kind === "picker-renew") {
@@ -196,46 +203,15 @@
    * @param {{ renewOnly?: boolean, renewDefaultPrompt?: string }=} opts
    */
   function fallbackPlanPickWithPrompt(opts) {
-    opts = opts || {};
+    // Navigateur sans <dialog> : plus de saisie libre d'une clé de plan.
+    // Seule la formule officielle peut être confirmée (l'essai gratuit reste
+    // disponible depuis la boîte de dialogue standard).
+    void opts;
     return new Promise(function (resolve) {
-      var ids = {};
-      var keyList = [];
-      ids.trial = true;
-      keyList.push("trial");
-      plansCatalog.forEach(function (p) {
-        var id = sanitizePlanKeyClient(p.id);
-        if (!id || id === "trial" || ids[id]) return;
-        ids[id] = true;
-        keyList.push(id);
-      });
-
-      var helpRenew =
-        "Renouvellement : tapez une clé de plan présente dans le catalogue (ex. " +
-        sanitizePlanKeyClient(RENEW_DEFAULT_PLAN_KEY) +
-        "). Clés disponibles : " +
-        keyList.join(", ");
-
-      var helpClassic =
-        "Tapez une clé de plan parmi : " +
-        keyList.join(", ") +
-        " — laissez vide pour ne pas modifier le plan.";
-
-      var raw = window.prompt(
-        opts.renewOnly ? helpRenew : helpClassic,
-        opts.renewOnly
-          ? String(opts.renewDefaultPrompt || RENEW_DEFAULT_PLAN_KEY)
-          : "",
+      var ok = window.confirm(
+        "Attribuer la formule Basic — 3 500 F CFA / mois ?",
       );
-      if (raw === null) {
-        resolve(null);
-        return;
-      }
-      var k = sanitizePlanKeyClient(raw);
-      if (opts.renewOnly && !k) {
-        resolve(null);
-        return;
-      }
-      resolve(k);
+      resolve(ok ? sanitizePlanKeyClient(RENEW_DEFAULT_PLAN_KEY) : null);
     });
   }
 
@@ -425,7 +401,12 @@
   }
 
   function waDigits(raw) {
-    return String(raw || "").replace(/\D/g, "");
+    // Format international pour wa.me (ajoute 223 aux numéros maliens à 8 chiffres).
+    if (window.AfricaMenuWhatsApp) {
+      return window.AfricaMenuWhatsApp.toInternationalDigits(raw);
+    }
+    var d = String(raw || "").replace(/\D/g, "").replace(/^00/, "");
+    return d.length === 8 ? "223" + d : d;
   }
 
   function isRowExpired(row) {
@@ -1058,17 +1039,6 @@
     }
   }
 
-  function promptOptionalAmount() {
-    var raw = prompt(
-      "Montant CFA / période (laisser vide pour ne pas modifier) :",
-    );
-    if (raw === null) return "__cancel";
-    raw = String(raw).trim().replace(/\s/g, "").replace(",", ".");
-    if (raw === "") return undefined;
-    var n = Math.round(Number(raw));
-    return Number.isFinite(n) && n >= 0 ? n : undefined;
-  }
-
   async function activateRow(idStr) {
     var pkPick = await openPlanPickDialog({
       activateMode: true,
@@ -1095,22 +1065,9 @@
           if (Number.isFinite(price) && price >= 0)
             body.subscription_amount_cfa = price;
         } else {
-          var dRaw = window.prompt(
-            "Durée en jours à ajouter depuis aujourd’hui si l’échéance doit être mise à jour (clé « " +
-              pk +
-              " » absente du catalogue chargé — rafraîchissez la page ou Paramètres).",
-            String(DEFAULT_ACTIVATE_DAYS),
-          );
-          if (dRaw === null) return;
-          var pdManual = parseInt(dRaw, 10);
-          if (!Number.isInteger(pdManual) || pdManual < 1)
-            pdManual = DEFAULT_ACTIVATE_DAYS;
-          if (pdManual > 3650) pdManual = 3650;
-          body.period_days = pdManual;
-          body.subscription_plan_key = pk;
-          var manualAmt = promptOptionalAmount();
-          if (manualAmt === "__cancel") return;
-          if (manualAmt !== undefined) body.subscription_amount_cfa = manualAmt;
+          // Formule unique : aucune clé ni montant libre (refusé aussi par le serveur).
+          showAccessBanner(PLAN_UNAVAILABLE_MESSAGE, "error");
+          return;
         }
       }
     }
@@ -1192,22 +1149,9 @@
         if (Number.isFinite(price) && price >= 0)
           body.subscription_amount_cfa = price;
       } else {
-        var mRaw = window.prompt(
-          "Durée à ajouter en mois. La clé « " +
-            pk +
-            " » est introuvable dans le catalogue chargé — rafraîchissez la page ou vérifiez Paramètres → plans d'abonnement.",
-          "1",
-        );
-        if (mRaw === null) return;
-        var monthsManual = parseInt(mRaw, 10);
-        if (!Number.isInteger(monthsManual) || monthsManual < 1)
-          monthsManual = 1;
-        if (monthsManual > 120) monthsManual = 120;
-        body.months = monthsManual;
-        body.subscription_plan_key = pk;
-        var manualAmt = promptOptionalAmount();
-        if (manualAmt === "__cancel") return;
-        if (manualAmt !== undefined) body.subscription_amount_cfa = manualAmt;
+        // Formule unique : aucune clé ni montant libre (refusé aussi par le serveur).
+        showAccessBanner(PLAN_UNAVAILABLE_MESSAGE, "error");
+        return;
       }
     }
 

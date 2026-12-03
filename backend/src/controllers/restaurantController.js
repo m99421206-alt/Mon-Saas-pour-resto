@@ -51,6 +51,14 @@ async function updateMyRestaurant(req, res) {
     var previousRestaurant = req.restaurant || (await getRestaurantForUser(req.user.id));
     var restaurantId = req.restaurantId || (previousRestaurant ? previousRestaurant.id : null);
 
+    // Champs absents du corps (undefined) : conserver la valeur actuelle.
+    var prev = previousRestaurant || {};
+    if (description === undefined) description = prev.description != null ? prev.description : null;
+    if (whatsapp === undefined) whatsapp = prev.whatsapp != null ? prev.whatsapp : null;
+    if (logoUrl === undefined) logoUrl = prev.logo_url || null;
+    if (bannerUrl === undefined) bannerUrl = prev.banner_url || null;
+    if (themeColor === undefined) themeColor = prev.theme_color || "#FF7A00";
+
     if (restaurantId) {
       var uploadStatus = await uploadOwnership.assertUploadUrlsAllowedForRestaurant(
         collectRestaurantUploadUrls(logoUrl, bannerUrl),

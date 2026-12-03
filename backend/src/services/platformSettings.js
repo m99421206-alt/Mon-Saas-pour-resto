@@ -4,18 +4,21 @@
  */
 
 var { getPool } = require("../config/database");
+var { getOfficialPlansCatalog } = require("../config/subscriptionPricing");
 
 var KEY = "platform_config";
+
+/**
+ * Catalogue d'abonnements tel qu'enregistré en base (jamais réécrit par le
+ * code) : conservé pour ne modifier aucune donnée tarifaire stockée.
+ * L'application, elle, n'expose que la formule officielle (subscriptionPricing.js).
+ */
+var storedSubscriptionPlans;
 
 function getDefaults() {
   return {
     maintenance_mode: false,
-    subscription_plans: [
-      { id: "basic", name: "Basic", price_cfa: 3500, months: 1 },
-      { id: "starter", name: "Starter", price_cfa: 0, months: 1 },
-      { id: "pro", name: "Pro", price_cfa: 15000, months: 1 },
-      { id: "business", name: "Business", price_cfa: 35000, months: 1 },
-    ],
+    subscription_plans: getOfficialPlansCatalog(),
     /** Durée d’essai gratuit à l’inscription (jours), appliquée aux nouveaux restaurants. */
     trial_period_days: 30,
     upload_max_mb: 5,
@@ -24,35 +27,6 @@ function getDefaults() {
 
 function deepClone(obj) {
   return JSON.parse(JSON.stringify(obj || {}));
-}
-
-function sanitizePlans(arr) {
-  if (!Array.isArray(arr)) {
-    return getDefaults().subscription_plans;
-  }
-  var out = [];
-  for (var i = 0; i < Math.min(arr.length, 12); i += 1) {
-    var p = arr[i] || {};
-    var id = String(p.id || "plan_" + (i + 1))
-      .trim()
-      .toLowerCase()
-      .slice(0, 48)
-      .replace(/[^a-z0-9_-]/g, "_");
-    var name = String(p.name || "Plan").trim().slice(0, 120) || "Plan";
-    var price = Math.round(Number(p.price_cfa) || 0);
-    if (price < 0) price = 0;
-    if (price > 999999999) price = 999999999;
-    var months = Math.round(Number(p.months) || 1);
-    if (!Number.isInteger(months) || months < 1) months = 1;
-    if (months > 240) months = 240;
-    out.push({
-      id: id || "plan_" + (i + 1),
-      name: name,
-      price_cfa: price,
-      months: months,
-    });
-  }
-  return out.length ? out : getDefaults().subscription_plans;
 }
 
 /** État fusionné défaut + BD (mémoire). */
@@ -74,7 +48,10 @@ function rebuildFromStored(storedRaw) {
 
   CACHE.maintenance_mode = Boolean(stored.maintenance_mode === true || stored.maintenance_mode === 1 || stored.maintenance_mode === "1");
 
-  CACHE.subscription_plans = sanitizePlans(stored.subscription_plans);
+  // Formule unique imposée : le catalogue stocké est mémorisé mais pas exposé.
+  storedSubscriptionPlans =
+    stored.subscription_plans !== undefined ? deepClone(stored.subscription_plans) : undefined;
+  CACHE.subscription_plans = getOfficialPlansCatalog();
 
   var tpd = Number(stored.trial_period_days);
   if (!Number.isFinite(tpd)) tpd = base.trial_period_days;
@@ -107,9 +84,9 @@ async function savePartial(patch) {
     return { snapshot: getSnapshot(), persisted: false };
   }
 
+  // patch.subscription_plans est ignoré : formule unique imposée par le code.
   var touch =
     patch.maintenance_mode !== undefined ||
-    patch.subscription_plans !== undefined ||
     patch.trial_period_days !== undefined ||
     patch.upload_max_mb !== undefined;
 
@@ -121,10 +98,6 @@ async function savePartial(patch) {
     CACHE.maintenance_mode = Boolean(
       patch.maintenance_mode === true || patch.maintenance_mode === 1 || patch.maintenance_mode === "1",
     );
-  }
-
-  if (patch.subscription_plans !== undefined) {
-    CACHE.subscription_plans = sanitizePlans(patch.subscription_plans);
   }
 
   if (patch.trial_period_days !== undefined) {
@@ -141,7 +114,15 @@ async function savePartial(patch) {
     }
   }
 
-  var json = JSON.stringify(CACHE);
+  // Le catalogue stocké en base est réécrit à l'identique (ou absent s'il
+  // n'existait pas) : enregistrer un autre réglage ne modifie aucun tarif.
+  var toStore = deepClone(CACHE);
+  if (storedSubscriptionPlans !== undefined) {
+    toStore.subscription_plans = storedSubscriptionPlans;
+  } else {
+    delete toStore.subscription_plans;
+  }
+  var json = JSON.stringify(toStore);
 
   var pool = getPool();
   await pool.query(
@@ -159,6 +140,8 @@ function getSnapshot() {
   return deepClone({
     maintenance_mode: CACHE.maintenance_mode,
     subscription_plans: CACHE.subscription_plans,
+    /** Catalogue non modifiable depuis l'admin (formule unique imposée). */
+    subscription_plans_locked: true,
     trial_period_days: CACHE.trial_period_days,
     upload_max_mb: CACHE.upload_max_mb,
   });

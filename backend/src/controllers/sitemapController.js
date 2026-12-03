@@ -4,9 +4,15 @@ const { getPool } = require("../config/database");
 var CANONICAL_SITE_ORIGIN = "https://www.africamenu.com";
 
 /**
- * Slugs de test/dev — exclus du sitemap sans modification MySQL.
- * Les menus restent accessibles ; menu_suspended reste le levier admin en prod.
+ * Menus publics proposés à Google (décision fondateur, déc. 2026) : uniquement
+ * le menu de démonstration AfricaMenu. Les autres menus ne sont PAS retirés du
+ * site : ils restent accessibles par lien direct ou QR code, ils ne sont
+ * simplement plus listés dans le sitemap. Un slug listé ici n'apparaît que
+ * s'il existe et que son menu n'est pas suspendu.
  */
+var SITEMAP_RESTAURANT_SLUGS = ["africamenu"];
+
+/** Slugs de test/dev — jamais listés (conservé pour compatibilité). */
 var SITEMAP_EXCLUDED_SLUGS = new Set(["u", "mou", "leh", "test-2"]);
 
 function escapeXml(value) {
@@ -125,13 +131,16 @@ function isMissingMenuSuspendedColumn(err) {
 }
 
 async function fetchPublicRestaurants(pool) {
+  if (!SITEMAP_RESTAURANT_SLUGS.length) {
+    return [];
+  }
   var queryWithMenuFilter =
     "SELECT slug, created_at FROM restaurants " +
-    "WHERE slug IS NOT NULL AND TRIM(slug) <> '' AND COALESCE(menu_suspended, 0) = 0 " +
+    "WHERE slug IN (?) AND COALESCE(menu_suspended, 0) = 0 " +
     "ORDER BY created_at DESC";
 
   try {
-    var [rows] = await pool.query(queryWithMenuFilter);
+    var [rows] = await pool.query(queryWithMenuFilter, [SITEMAP_RESTAURANT_SLUGS]);
     return rows;
   } catch (err) {
     if (!isMissingMenuSuspendedColumn(err)) {
@@ -140,15 +149,15 @@ async function fetchPublicRestaurants(pool) {
   }
 
   var [fallbackRows] = await pool.query(
-    "SELECT slug, created_at FROM restaurants " +
-      "WHERE slug IS NOT NULL AND TRIM(slug) <> '' " +
-      "ORDER BY created_at DESC",
+    "SELECT slug, created_at FROM restaurants WHERE slug IN (?) ORDER BY created_at DESC",
+    [SITEMAP_RESTAURANT_SLUGS],
   );
   return fallbackRows;
 }
 
 function isSitemapExcludedSlug(slug) {
-  return SITEMAP_EXCLUDED_SLUGS.has(String(slug || "").trim().toLowerCase());
+  var key = String(slug || "").trim().toLowerCase();
+  return SITEMAP_EXCLUDED_SLUGS.has(key) || SITEMAP_RESTAURANT_SLUGS.indexOf(key) === -1;
 }
 
 function appendRestaurantUrls(urls, baseUrl, restaurants) {
@@ -219,5 +228,6 @@ module.exports = {
   normalizeCanonicalSiteOrigin,
   CANONICAL_SITE_ORIGIN,
   SITEMAP_EXCLUDED_SLUGS,
+  SITEMAP_RESTAURANT_SLUGS,
   isSitemapExcludedSlug,
 };

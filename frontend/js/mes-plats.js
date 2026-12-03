@@ -33,6 +33,10 @@
   var TOKEN_KEY = "MenuGo_token";
   var USER_KEY = "MenuGo_user";
   var RESTAURANT_KEY = "MenuGo_restaurant";
+  // Identique à backend/src/config/productPricing.js (vérifié par les tests).
+  var MAX_PRODUCT_PRICE_CFA = 500000;
+  var PRICE_MAX_MESSAGE =
+    "Le prix ne doit pas dépasser 500 000 F CFA. Vérifiez qu’il n’y a pas un zéro de trop.";
 
   var mainEl = document.getElementById("mes-plats-main");
   var statusEl = document.getElementById("plats-status");
@@ -391,7 +395,7 @@
       '<input type="text" class="plats-form__input variant-name" placeholder="Ex: Petit / Normal / Grand" value="' +
       safeEscapeAttr(nameVal) +
       '" required />' +
-      '<input type="number" step="0.01" min="0" class="plats-form__input variant-price" placeholder="Prix" value="' +
+      '<input type="number" step="0.01" min="0" max="' + MAX_PRODUCT_PRICE_CFA + '" class="plats-form__input variant-price" placeholder="Prix" value="' +
       safeEscapeAttr(priceVal) +
       '" required />' +
       "</div>" +
@@ -431,6 +435,9 @@
         throw new Error(
           "Le prix de chaque variante doit être un nombre valide.",
         );
+      }
+      if (vPrice > MAX_PRODUCT_PRICE_CFA) {
+        throw new Error("Taille « " + vName + " » : " + PRICE_MAX_MESSAGE);
       }
 
       result.push({ name: vName, price: vPrice });
@@ -831,6 +838,11 @@
     var hasSizes = Boolean(hasSizesCheck && hasSizesCheck.checked);
     if (!hasSizes && (isNaN(price) || price < 0)) {
       setStatus("Veuillez saisir un prix valide.", true);
+      priceInput.focus();
+      return;
+    }
+    if (!hasSizes && price > MAX_PRODUCT_PRICE_CFA) {
+      setStatus(PRICE_MAX_MESSAGE, true);
       priceInput.focus();
       return;
     }

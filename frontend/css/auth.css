@@ -1,6 +1,6 @@
 /* AfricaMenu — pages authentification (inscription / connexion) */
 
-@import url("responsive-guard.css");
+@import url("responsive-guard.css?v=6103da6708");
 
 :root {
   --color-accent: #ff6b00;

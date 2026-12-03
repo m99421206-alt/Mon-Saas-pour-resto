@@ -14,6 +14,32 @@ var {
   parseAdjustBody,
 } = require("../validators/subscription");
 var { sendValidationError } = require("../validators/helpers");
+var {
+  OFFICIAL_SUBSCRIPTION_PLAN,
+  TRIAL_PLAN_KEY,
+  normalizePlanKey,
+  isLegacyPlanKey,
+  planNotAvailableMessage,
+  resolvePlanAssignment,
+} = require("../config/subscriptionPricing");
+
+/**
+ * Fragment SET pour la formule décidée par resolvePlanAssignment
+ * (planKey / amount absents = colonnes inchangées).
+ */
+function planAssignmentSql(decision) {
+  var sql = "";
+  var params = [];
+  if (decision.amount !== undefined) {
+    sql += ", subscription_amount_cfa = ?";
+    params.push(decision.amount);
+  }
+  if (decision.planKey !== undefined) {
+    sql += ", subscription_plan_key = ?";
+    params.push(decision.planKey);
+  }
+  return { sql: sql, params: params };
+}
 
 var ALLOWED_SUB = ["trial", "active", "expired", "suspended"];
 
@@ -205,46 +231,36 @@ async function postActivate(req, res) {
     var pool = getPool();
     var adminId = Number(req.user.id);
 
-    var [[target]] = await pool.query("SELECT id, name FROM restaurants WHERE id = ? LIMIT 1", [id]);
+    var [[target]] = await pool.query(
+      "SELECT id, name, (subscription_ends_at IS NULL OR DATE(subscription_ends_at) < CURDATE()) AS grants_new_period " +
+        "FROM restaurants WHERE id = ? LIMIT 1",
+      [id],
+    );
     if (!target) {
       return res.status(404).json({ message: "Restaurant introuvable." });
     }
 
-    if (planKeyMaybe) {
-      if (amountMaybe != null && Number.isFinite(amountMaybe) && amountMaybe >= 0) {
-        await pool.query(
-          "UPDATE restaurants SET subscription_status = 'active', " +
-            "subscription_started_at = COALESCE(subscription_started_at, NOW()), " +
-            "subscription_ends_at = CASE WHEN subscription_ends_at IS NULL OR DATE(subscription_ends_at) < CURDATE() THEN DATE_ADD(NOW(), INTERVAL ? DAY) ELSE subscription_ends_at END, " +
-            "subscription_amount_cfa = ?, subscription_plan_key = ? WHERE id = ? LIMIT 1",
-          [periodDays, Math.round(amountMaybe), planKeyMaybe, id],
-        );
-      } else {
-        await pool.query(
-          "UPDATE restaurants SET subscription_status = 'active', " +
-            "subscription_started_at = COALESCE(subscription_started_at, NOW()), " +
-            "subscription_ends_at = CASE WHEN subscription_ends_at IS NULL OR DATE(subscription_ends_at) < CURDATE() THEN DATE_ADD(NOW(), INTERVAL ? DAY) ELSE subscription_ends_at END, " +
-            "subscription_plan_key = ? WHERE id = ? LIMIT 1",
-          [periodDays, planKeyMaybe, id],
-        );
-      }
-    } else if (amountMaybe != null && Number.isFinite(amountMaybe) && amountMaybe >= 0) {
-      await pool.query(
-        "UPDATE restaurants SET subscription_status = 'active', " +
-          "subscription_started_at = COALESCE(subscription_started_at, NOW()), " +
-          "subscription_ends_at = CASE WHEN subscription_ends_at IS NULL OR DATE(subscription_ends_at) < CURDATE() THEN DATE_ADD(NOW(), INTERVAL ? DAY) ELSE subscription_ends_at END, " +
-          "subscription_amount_cfa = ? WHERE id = ? LIMIT 1",
-        [periodDays, Math.round(amountMaybe), id],
-      );
-    } else {
-      await pool.query(
-        "UPDATE restaurants SET subscription_status = 'active', " +
-          "subscription_started_at = COALESCE(subscription_started_at, NOW()), " +
-          "subscription_ends_at = CASE WHEN subscription_ends_at IS NULL OR DATE(subscription_ends_at) < CURDATE() THEN DATE_ADD(NOW(), INTERVAL ? DAY) ELSE subscription_ends_at END " +
-          "WHERE id = ? LIMIT 1",
-        [periodDays, id],
-      );
+    // Formule unique : Basic à 3 500 F CFA / mois (ou essai gratuit). Une
+    // nouvelle période payante est toujours attribuée en Basic ; une simple
+    // réactivation (échéance encore valide) ne modifie ni plan ni montant.
+    var decision = resolvePlanAssignment({
+      requestedKey: planKeyMaybe,
+      amount: amountMaybe,
+      grantsNewPeriod: Number(target.grants_new_period) === 1,
+    });
+    if (!decision.ok) {
+      return res.status(400).json({ message: decision.message });
     }
+    var planSet = planAssignmentSql(decision);
+
+    await pool.query(
+      "UPDATE restaurants SET subscription_status = 'active', " +
+        "subscription_started_at = COALESCE(subscription_started_at, NOW()), " +
+        "subscription_ends_at = CASE WHEN subscription_ends_at IS NULL OR DATE(subscription_ends_at) < CURDATE() THEN DATE_ADD(NOW(), INTERVAL ? DAY) ELSE subscription_ends_at END" +
+        planSet.sql +
+        " WHERE id = ? LIMIT 1",
+      [periodDays].concat(planSet.params, [id]),
+    );
 
     await appendAudit({
       userId: adminId,
@@ -318,36 +334,25 @@ async function postRenew(req, res) {
       return res.status(404).json({ message: "Restaurant introuvable." });
     }
 
-    if (planKeyMaybe) {
-      if (amountMaybe != null && Number.isFinite(amountMaybe) && amountMaybe >= 0) {
-        await pool.query(
-          "UPDATE restaurants SET subscription_status = 'active', subscription_started_at = COALESCE(subscription_started_at, NOW()), " +
-            "subscription_ends_at = DATE_ADD(GREATEST(CURDATE(), COALESCE(DATE(subscription_ends_at), CURDATE())), INTERVAL ? MONTH), " +
-            "subscription_amount_cfa = ?, subscription_plan_key = ? WHERE id = ? LIMIT 1",
-          [months, Math.round(amountMaybe), planKeyMaybe, id],
-        );
-      } else {
-        await pool.query(
-          "UPDATE restaurants SET subscription_status = 'active', subscription_started_at = COALESCE(subscription_started_at, NOW()), " +
-            "subscription_ends_at = DATE_ADD(GREATEST(CURDATE(), COALESCE(DATE(subscription_ends_at), CURDATE())), INTERVAL ? MONTH), " +
-            "subscription_plan_key = ? WHERE id = ? LIMIT 1",
-          [months, planKeyMaybe, id],
-        );
-      }
-    } else if (amountMaybe != null && Number.isFinite(amountMaybe) && amountMaybe >= 0) {
-      await pool.query(
-        "UPDATE restaurants SET subscription_status = 'active', subscription_started_at = COALESCE(subscription_started_at, NOW()), " +
-          "subscription_ends_at = DATE_ADD(GREATEST(CURDATE(), COALESCE(DATE(subscription_ends_at), CURDATE())), INTERVAL ? MONTH), " +
-          "subscription_amount_cfa = ? WHERE id = ? LIMIT 1",
-        [months, Math.round(amountMaybe), id],
-      );
-    } else {
-      await pool.query(
-        "UPDATE restaurants SET subscription_status = 'active', subscription_started_at = COALESCE(subscription_started_at, NOW()), " +
-          "subscription_ends_at = DATE_ADD(GREATEST(CURDATE(), COALESCE(DATE(subscription_ends_at), CURDATE())), INTERVAL ? MONTH) WHERE id = ? LIMIT 1",
-        [months, id],
-      );
+    // Un renouvellement ouvre toujours une nouvelle période : Basic à
+    // 3 500 F CFA / mois (ou essai gratuit), jamais une ancienne formule.
+    var decision = resolvePlanAssignment({
+      requestedKey: planKeyMaybe,
+      amount: amountMaybe,
+      grantsNewPeriod: true,
+    });
+    if (!decision.ok) {
+      return res.status(400).json({ message: decision.message });
     }
+    var planSet = planAssignmentSql(decision);
+
+    await pool.query(
+      "UPDATE restaurants SET subscription_status = 'active', subscription_started_at = COALESCE(subscription_started_at, NOW()), " +
+        "subscription_ends_at = DATE_ADD(GREATEST(CURDATE(), COALESCE(DATE(subscription_ends_at), CURDATE())), INTERVAL ? MONTH)" +
+        planSet.sql +
+        " WHERE id = ? LIMIT 1",
+      [months].concat(planSet.params, [id]),
+    );
 
     await appendAudit({
       userId: adminId,
@@ -390,11 +395,45 @@ async function patchAdjustSubscription(req, res) {
     var adminId = Number(req.user.id);
 
     var [[target]] = await pool.query(
-      "SELECT id, name, subscription_status FROM restaurants WHERE id = ? LIMIT 1",
+      "SELECT id, name, subscription_status, subscription_plan_key, " +
+        "DATE_FORMAT(subscription_ends_at, '%Y-%m-%d') AS ends_ymd FROM restaurants WHERE id = ? LIMIT 1",
       [id],
     );
     if (!target) {
       return res.status(404).json({ message: "Restaurant introuvable." });
+    }
+
+    // Formule unique : l'ajustement ne peut attribuer que Basic (montant forcé
+    // à 3 500 F CFA / mois), l'essai gratuit, ou retirer la clé. La clé actuelle
+    // d'un ancien abonnement est conservée telle quel si elle n'est pas modifiée.
+    var currentKey = normalizePlanKey(target.subscription_plan_key);
+    var amountOverride; // undefined = montant inchangé
+    if (touchesPlan) {
+      if (planClean !== null && planClean === currentKey) {
+        touchesPlan = false; // aucune modification de formule
+      } else if (planClean === OFFICIAL_SUBSCRIPTION_PLAN.id) {
+        amountOverride = OFFICIAL_SUBSCRIPTION_PLAN.price_cfa;
+      } else if (planClean === TRIAL_PLAN_KEY) {
+        amountOverride = 0;
+      } else if (planClean !== null) {
+        return res.status(400).json({ message: planNotAvailableMessage(planClean) });
+      }
+    }
+
+    // Pas de prolongation d'une ancienne formule (Starter / Pro / Business…) :
+    // une nouvelle période passe par « Renouveler » (Basic, 3 500 F CFA / mois).
+    var keyAfter = touchesPlan ? planClean : currentKey;
+    var extends_ =
+      (touchesEndByDays && addDaysNum > 0) ||
+      (touchesEndByDate && (!target.ends_ymd || endsExplicit > String(target.ends_ymd)));
+    if (extends_ && isLegacyPlanKey(keyAfter)) {
+      return res.status(400).json({
+        message:
+          "Ce restaurant est sur une ancienne formule (« " +
+          keyAfter +
+          " ») : pour prolonger, utilisez « Renouveler » (formule Basic, 3 500 F CFA / mois) " +
+          "ou passez-le en Basic dans cet ajustement.",
+      });
     }
 
     var conn = await pool.getConnection();
@@ -420,6 +459,13 @@ async function patchAdjustSubscription(req, res) {
       if (touchesPlan) {
         await conn.query("UPDATE restaurants SET subscription_plan_key = ? WHERE id = ? LIMIT 1", [
           planClean,
+          id,
+        ]);
+      }
+
+      if (amountOverride !== undefined) {
+        await conn.query("UPDATE restaurants SET subscription_amount_cfa = ? WHERE id = ? LIMIT 1", [
+          amountOverride,
           id,
         ]);
       }
